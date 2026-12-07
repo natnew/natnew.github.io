@@ -51,6 +51,7 @@ jobs:
       run: |
         echo "Hugo Cache Dir: $(hugo config | grep cachedir)"
         hugo --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
+        cp index.html public/index.html
     - name: Generate Pagefind search index
       run: npx pagefind --source "public"
     - name: Upload artifact

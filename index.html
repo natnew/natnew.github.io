@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="en" data-mode="loading">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Natasha Newbold</title>
+<meta name="description" content="Natasha Newbold. A sheet of white fabric: drag to cut, click to snip.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3E@media (prefers-color-scheme: dark){circle{fill:%23fff}}%3C/style%3E%3Ccircle cx='16' cy='16' r='10'/%3E%3C/svg%3E">
+<style>
+/* VOICE: quiet, tactile, one gesture.
+   IDEA: a name hidden behind a taut sheet of linen, cut open with scissors.
+   PICTURE: the whole window is the cloth; the name waits underneath.
+   COLOUR and TYPE: pure white fabric, black page, one white line in Helvetica Neue 16px.
+   LAYOUT: one line, dead centre; nothing else. */
+html,body{margin:0;height:100%;overflow:hidden}
+body{font:16px/24px "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+main{display:flex;min-height:100dvh;align-items:center;justify-content:center;background:#fff;color:#fff;letter-spacing:normal;font-weight:400}
+html[data-mode=gpu] main{background:#000;color:#fff}
+html[data-mode=plain] main{background:#fff;color:#000}
+canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none;touch-action:none;display:block}
+html[data-mode=plain] canvas,html[data-mode=plain] #cur{display:none}
+#cur{position:fixed;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;visibility:hidden;filter:drop-shadow(2px 3px 2px rgb(0 0 0/.3))}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main translate="no">
+  <span>Natasha Newbold<br>AI + Architecture<br>
+    <a href="https://github.com/natnew" target="_blank" rel="noopener noreferrer">GitHub</a><br>
+    <a href="https://medium.com/@natashanewbold" target="_blank" rel="noopener noreferrer">Portfolio</a><br>
+    <a href="https://www.linkedin.com/in/natasha-newbold-in-ai/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+  </span>
+</main>
+<canvas aria-label="The page is a sheet of white fabric. Drag across it to cut, click to snip. Press R for a fresh sheet."></canvas>
+<svg id="cur" aria-hidden="true">
+  <defs>
+    <g id="half">
+      <g fill="none" stroke-linecap="round">
+        <g stroke="#fff" stroke-width="6.2"><path d="M0 0-20 7.5"/><circle cx="-29" cy="11.2" r="7.2"/></g>
+        <g stroke="#111" stroke-width="3.4"><path d="M0 0-20 7.5"/><circle cx="-29" cy="11.2" r="7.2"/></g>
+      </g>
+      <path d="M-5-4.6C9-6.4 27-4.4 44 0L-3.5 1.2Z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round" paint-order="stroke"/>
+    </g>
+  </defs>
+  <g id="sc"><use href="#half"/><use href="#half"/><circle r="1.6" fill="#fff"/></g>
+</svg>
+
+<script type="x-wgsl" id="COMMON">
+struct Params { res: vec2f, sm: vec2f, dpr: f32, time: f32, cell: f32, n: u32, blade: vec4f, taps: vec4f };
+@group(0) @binding(0) var<uniform> U: Params;
+const F = 1400.0; const WALL = 44.0; const SMG = 160.0; const LS = vec2f(0.35, 0.5);
+const SL = 12u; const TENSION = 0.95; const DT = 0.004166666666666667;
+fn who(e: i32) -> u32 { return u32(e) & 0xffffffu; }
+fn way(e: i32) -> u32 { return u32(e) >> 24u; }
+// Normal from the four weave neighbours that are still attached, walked clockwise on screen.
+fn ringN(x: vec3f, nb: array<vec3f, 4>, have: u32) -> vec3f {
+  const ORD = array<u32, 4>(0u, 2u, 1u, 3u);
+  var n = vec3f(0.0);
+  for (var k = 0u; k < 4u; k++) {
+    let a = ORD[k]; let b = ORD[(k + 1u) % 4u];
+    if (((have >> a) & 1u) == 1u && ((have >> b) & 1u) == 1u) { n += cross(nb[a] - x, nb[b] - x); }
+  }
+  return n;
+}</script>
+<script type="x-wgsl" id="SIM">
+@group(0) @binding(1) var<storage, read> info: array<vec4f>;
+@group(0) @binding(2) var<storage, read> links: array<i32>;
+fn pinned(i: u32, x: vec3f) -> bool { return info[i].z == 0.0 || x.y > U.res.y * 3.0; }</script>
+<script type="x-wgsl" id="INTEGRATE">
+@group(1) @binding(0) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(1) var<storage, read> old: array<vec4f>;
+@group(1) @binding(2) var<storage, read_write> posOut: array<vec4f>;
+@group(1) @binding(3) var<storage, read_write> oldOut: array<vec4f>;
+const TAUT = 30.4;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= U.n) { return; }
+  let x4 = pos[i]; let x = x4.xyz; let me = info[i];
+  if (pinned(i, x)) { posOut[i] = x4; oldOut[i] = vec4f(x, 0.0); return; }
+  var sx = 0.0; var cx = 0.0; var sy = 0.0; var cy = 0.0; var near = 0.0;
+  var drift = vec3f(0.0); var cnt = 0.0; var nb: array<vec3f, 4>; var have = 0u;
+  for (var k = 0u; k < 8u; k++) {
+    let e = links[i * SL + k];
+    if (e < 0) { continue; }
+    let j = who(e); let xj = pos[j];
+    drift += xj.xyz - old[j].xyz; cnt += 1.0;
+    if (k < 4u) {
+      nb[k] = xj.xyz; have |= 1u << k;
+      let st = distance(xj.xyz, x) / (TENSION * distance(me.xy, info[j].xy)) - 1.0;
+      if (k < 2u) { sx += st; cx += 1.0; } else { sy += st; cy += 1.0; }
+      near += xj.w;
+    }
+  }
+  // Only cloth that has gone slack feels gravity and air; taut cloth is held flat by its own tension.
+  var s = 1.0; let deg = cx + cy;
+  if (deg > 0.0) {
+    let pull = max(select(-1.0, sx / cx, cx > 0.0), select(-1.0, sy / cy, cy > 0.0));
+    s = (clamp(1.0 - pull * TAUT, 0.0, 1.0) + near / deg) * 0.5;
+  }
+  let slack = x4.w + (s - x4.w) * 0.05;
+  var v = x - old[i].xyz;
+  if (cnt > 0.0) { v += (drift / cnt - v) * 0.4; }
+  v *= 0.986;
+  let n = ringN(x, nb, have); let nn = dot(n, n);
+  if (slack > 0.01 && nn > 0.0) {
+    let gust = U.taps.z * DT * sin(U.time * 0.9 + x.x * 0.005) * sin(U.time * 0.53 + x.y * 0.004);
+    v -= n * ((dot(v, n) - gust * n.z) / nn * 0.03 * slack);
+  }
+  let off = (x.xy - U.blade.xy) / U.blade.z; let under = 1.0 - dot(off, off);
+  if (under > 0.0) { v.z += U.blade.w * under * under * (1.0 - 0.9 * slack); }
+  posOut[i] = vec4f(x + v + vec3f(0.0, 0.04513888888888889, 0.009027777777777778) * slack, slack);
+  oldOut[i] = vec4f(x, 0.0);
+}</script>
+<script type="x-wgsl" id="CONSTRAIN">
+@group(1) @binding(0) var<storage, read> a: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> b: array<vec4f>;
+fn tug(i: u32, k: u32, x: vec3f, me: vec4f) -> vec4f {
+  let e = links[i * SL + k];
+  if (e < 0) { return vec4f(0.0); }
+  let j = who(e); let o = info[j];
+  let d = a[j].xyz - x; let len = max(length(d), 1e-6);
+  let r = TENSION * distance(me.xy, o.xy);
+  var kk = 1.0;
+  if (k < 4u) { kk = select(1.0, 0.2, len < r); }          // weave: soft when squeezed, so it wrinkles finely
+  else if (k < 8u) { kk = select(0.5, 0.2, len < r); }     // shear
+  else { kk = select(0.06, 0.45, len < r); }               // two cells across: resists folding double
+  kk /= 1.0 + o.z;
+  return vec4f(d * ((len - r) / len * kk), kk);
+}
+fn settle(i: u32, sum: vec4f) {
+  var x = a[i].xyz + sum.xyz * (0.7 / max(sum.w, 1.0));
+  x.z = clamp(x.z, 0.0, 800.0);
+  b[i] = vec4f(x, a[i].w);
+}
+@compute @workgroup_size(64) fn stretch(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= U.n) { return; }
+  let x = a[i].xyz; let me = info[i];
+  if (pinned(i, x)) { b[i] = a[i]; return; }
+  var sum = vec4f(0.0);
+  for (var k = 0u; k < 8u; k++) { sum += tug(i, k, x, me); }
+  settle(i, sum);
+}
+@compute @workgroup_size(64) fn bend(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= U.n) { return; }
+  let x = a[i].xyz; let me = info[i];
+  if (pinned(i, x)) { b[i] = a[i]; return; }
+  var sum = vec4f(0.0);
+  for (var k = 8u; k < 12u; k++) { sum += tug(i, k, x, me); }
+  settle(i, sum);
+}
+@compute @workgroup_size(64) fn relax(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= U.n) { return; }
+  let x4 = a[i]; var x = x4.xyz;
+  if (info[i].z != 0.0 && x4.w > 1e-4) {
+    var sum = vec3f(0.0); var deg = 0.0;
+    for (var k = 0u; k < 4u; k++) { let e = links[i * SL + k]; if (e < 0) { continue; } sum += a[who(e)].xyz; deg += 1.0; }
+    if (deg > 1.0) {
+      let t = (sum / deg - x) * (0.5 * min(1.0, x4.w * 3.0));
+      if (deg >= 4.0) { x += t; } else { x.z += t.z; }
+    }
+  }
+  b[i] = vec4f(x, x4.w);
+}
+@compute @workgroup_size(64) fn shade(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= U.n) { return; }
+  let x = a[i].xyz; var nb: array<vec3f, 4>; var have = 0u;
+  for (var k = 0u; k < 4u; k++) { let e = links[i * SL + k]; if (e < 0) { continue; } nb[k] = a[who(e)].xyz; have |= 1u << k; }
+  var n = ringN(x, nb, have); let l = length(n);
+  n = select(vec3f(0.0, 0.0, 1.0), n / l, l > 1e-9);
+  var cr = 0.0; var deg = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    if (((have >> k) & 1u) == 0u) { continue; }
+    let to = nb[k] - x; cr += dot(to, n) * 2.0 * U.cell / max(dot(to, to), 1e-6); deg += 1.0;
+  }
+  b[i] = vec4f(n, cr / max(deg, 1.0));
+}</script>
+<script type="x-wgsl" id="RCOMMON">
+struct Corner { cut: vec4f, uv: vec2f, particle: u32, alive: u32 };
+struct Thread { a: vec4u, b: vec4f };
+@group(0) @binding(1) var<storage, read> corners: array<Corner>;
+@group(0) @binding(2) var<storage, read> at: array<vec4f>;
+@group(0) @binding(3) var<storage, read> facing: array<vec4f>;
+@group(0) @binding(4) var<storage, read> threads: array<Thread>;
+const GONE = vec4f(0.0, 0.0, 2.0, 1.0);
+fn z01(z: f32) -> f32 { return 1.0 - (z + 100.0) / 1000.0; }
+fn project(p: vec3f) -> vec4f {
+  let c = U.res * 0.5; let s = (p.xy - c) * F / (F - p.z) + c;
+  return vec4f((s / U.res * 2.0 - 1.0) * vec2f(1.0, -1.0), z01(p.z), 1.0);
+}
+@vertex fn shadowV(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let c = corners[v];
+  if (c.alive == 0u) { return GONE; }
+  let p = at[c.particle].xyz; let m = (p.xy + LS * p.z + SMG) / U.sm;
+  return vec4f(m.x * 2.0 - 1.0, 1.0 - m.y * 2.0, z01(p.z), 1.0);
+}</script>
+<script type="x-wgsl" id="LIGHT">
+@group(1) @binding(0) var smap: texture_depth_2d;
+@group(1) @binding(1) var cmp: sampler_comparison;
+@group(1) @binding(2) var pt: sampler;
+const SOFTEN = 0.45; const REACH = 48.0;
+fn grain(px: vec2f) -> f32 { return fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715)))); }
+fn disc(i: i32, count: i32, turn: f32) -> vec2f {
+  let t = f32(i) * 2.39996 + turn;
+  return sqrt((f32(i) + 0.5) / f32(count)) * vec2f(cos(t), sin(t));
+}
+// Light reaching p, with a penumbra that widens the higher the cloth above it is lifted.
+fn lit(p: vec3f, n: vec3f, px: vec2f) -> f32 {
+  let m = (p.xy + LS * p.z + SMG) / U.sm;
+  var g = -n.xy / (select(1.0, -1.0, n.z < 0.0) * max(abs(n.z), 0.25));
+  g /= max(1.0 + dot(LS, g), 0.3);
+  let turn = 6.2832 * grain(px);
+  let nf = i32(U.taps.x); let ns = i32(U.taps.y);
+  var lift = 0.0; var hits = 0.0;
+  for (var i = 0; i < nf; i++) {
+    let o = disc(i, nf, turn) * REACH;
+    let zb = (1.0 - textureSampleLevel(smap, pt, m + o / U.sm, 0)) * 1000.0 - 100.0;
+    let dz = zb - p.z - dot(g, o);
+    if (dz > 3.0) { lift += dz; hits += 1.0; }
+  }
+  if (hits == 0.0) { return 1.0; }
+  let r = clamp(lift / hits * SOFTEN, 1.2, REACH);
+  var s = 0.0;
+  for (var i = 0; i < ns; i++) {
+    let o = disc(i, ns, turn) * r;
+    s += textureSampleCompareLevel(smap, cmp, m + o / U.sm, z01(p.z + 3.0 + dot(g, o)));
+  }
+  return s / f32(ns);
+}</script>
+<script type="x-wgsl" id="CLOTH">
+struct VO { @builtin(position) px: vec4f, @location(0) pos: vec3f, @location(1) nor: vec3f,
+            @location(2) cut: vec4f, @location(3) uv: vec2f, @location(4) feel: vec2f };
+@vertex fn vert(@builtin(vertex_index) v: u32) -> VO {
+  let c = corners[v]; var o: VO;
+  if (c.alive == 0u) { o.px = GONE; return o; }
+  let p = at[c.particle]; let fc = facing[c.particle];
+  o.px = project(p.xyz); o.pos = p.xyz; o.nor = fc.xyz; o.cut = c.cut; o.uv = c.uv; o.feel = vec2f(p.w, fc.w);
+  return o;
+}
+const SKY = vec3f(0.6, 0.61, 0.66);
+const BOUNCE = vec3f(0.3, 0.275, 0.24);
+const YARN = 2.2; const FRINGE = 2.5; const PI2 = 6.28318;
+fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn noise(p: vec2f) -> f32 {
+  let i = floor(p); var t = fract(p); t = t * t * (3.0 - 2.0 * t);
+  return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), t.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + vec2f(1.0, 1.0)), t.x), t.y);
+}
+fn crumple(p: vec2f) -> f32 { return abs(noise(p) - 0.5) + 0.5 * abs(noise(p * 2.3 + 7.0) - 0.5); }
+fn unit(v: vec3f) -> vec3f { return v / max(length(v), 1e-6); }
+@fragment fn frag(c: VO, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let ux = dpdx(c.uv); let uy = dpdy(c.uv); let dpx = dpdx(c.pos); let dpy = dpdy(c.pos);
+  let q = c.uv / YARN; let wide = max(fwidth(q.x), fwidth(q.y));
+  let ng = normalize(c.nor) * select(-1.0, 1.0, front);
+  let L = normalize(vec3f(-LS, 1.0));
+  let slack = c.feel.x;
+  let md = min(c.cut.x, min(c.cut.y, c.cut.z));
+
+  // Fringe: inside a cut the weave gives way unevenly, and the yarns that crossed the blade stick out as stubs.
+  var keep = 1.0;
+  if (md < FRINGE + 1.0) {
+    let id = floor(q); let t = abs(fract(q) - 0.5);
+    let far = md / FRINGE;
+    let hold = 0.55 + 0.45 * noise(c.uv * 0.25);
+    let body = smoothstep(hold - 0.12, hold + 0.12, far);
+    let la = mix(0.15, 1.0, hash(vec2f(3.0, id.y))); let lb = mix(0.15, 1.0, hash(vec2f(id.x, 7.0)));
+    let aa = max(wide * 0.75, 0.02);
+    let ya = (1.0 - smoothstep(0.2 - aa, 0.2 + aa, t.y)) * smoothstep(1.0 - la - 0.05, 1.0 - la + 0.05, far);
+    let yb = (1.0 - smoothstep(0.2 - aa, 0.2 + aa, t.x)) * smoothstep(1.0 - lb - 0.05, 1.0 - lb + 0.05, far);
+    keep = max(body, max(ya, yb));
+  }
+  let loose = c.cut.w * c.cut.w;
+
+  // Flat, taut cloth is plain white; the linen only shows once it lets go.
+  let relief = clamp(slack + (1.0 - abs(ng.z)) * 3.0 + loose, 0.0, 1.0);
+  let fine = relief * (1.0 - smoothstep(0.3, 0.6, wide));
+  var n = ng; var linen = 1.0;
+  if (relief > 0.0) {
+    let ph = fract(q) * PI2;
+    let over = select(1.0, -1.0, fract((floor(q.x) + floor(q.y)) * 0.5) < 0.25);
+    var lean = vec2f(sin(ph.x) * (0.6 + 0.4 * over), sin(ph.y) * (0.6 - 0.4 * over)) * (0.2 * fine);
+    if (slack > 0.003) {
+      let cp = c.uv / 46.0; let c0 = crumple(cp);
+      lean -= vec2f(crumple(cp + vec2f(0.05, 0.0)) - c0, crumple(cp + vec2f(0.0, 0.05)) - c0) / 0.05 * (0.08 * slack);
+    }
+    var det = ux.x * uy.y - ux.y * uy.x; det = select(1.0, -1.0, det < 0.0) * max(abs(det), 1e-6);
+    let T = unit((dpx * uy.y - dpy * ux.y) / det); let B = unit((dpy * ux.x - dpx * uy.x) / det);
+    n = normalize(ng + T * lean.x + B * lean.y);
+    linen = (1.0 - 0.016 * fine * (1.0 - cos(ph.x) * cos(ph.y))) * (1.0 - 0.03 * fine * (hash(vec2f(floor(q.y), 1.0)) - 0.5));
+  }
+
+  let nl = dot(n, L);
+  let key = clamp((nl + 0.35) / (L.z + 0.35), 0.0, 1.0) + 0.4 * max(-nl, 0.0);
+  let crease = clamp(select(-c.feel.y, c.feel.y, front) * 0.9, 0.0, 0.5);
+  var col = SKY * (1.0 - crease) * (1.0 - 0.08 * n.y) + BOUNCE * crease + (1.0 - SKY) * key * lit(c.pos, ng, c.px.xy);
+  let rim = 1.0 - abs(ng.z);
+  col += 0.1 * rim * rim * rim * (1.0 - col);
+  if (!front) { col *= vec3f(0.975, 0.97, 0.955); }
+  col = min(col * linen * (1.0 - 0.1 * loose * (1.0 - keep)), vec3f(1.0));
+  col += (grain(c.px.xy) - 0.5) / 255.0 * smoothstep(0.0, 0.02, 1.0 - col.g);
+  if (keep < 0.02) { discard; }
+  return vec4f(col, keep);
+}</script>
+<script type="x-wgsl" id="THREADS">
+struct TO { @builtin(position) px: vec4f, @location(0) @interpolate(flat) shade: f32 };
+@vertex fn vert(@builtin(vertex_index) v: u32) -> TO {
+  let i = v / 8u; let th = threads[i]; let t = th.a.x; let e = th.a.y;
+  var o: TO; o.shade = th.b.z;
+  if (corners[3u * t].alive == 0u) { o.px = GONE; return o; }
+  let A = at[corners[3u * t + (e + 1u) % 3u].particle].xyz;
+  let B = at[corners[3u * t + (e + 2u) % 3u].particle].xyz;
+  let C = at[corners[3u * t + e].particle].xyz;
+  let p0 = mix(A, B, th.b.x); let d = (p0 - C) / max(length(p0 - C), 1e-4);
+  let len = th.b.y; let limp = len * min(1.0, len / 14.0);
+  let sway = limp * U.taps.w * sin(U.time * 2.3 + f32(i) * 1.7);
+  let p1 = p0 + d * len * 0.5 + vec3f(sway * 0.4, limp * 0.12, 0.3);
+  let p2 = p0 + d * len + vec3f(sway, limp * 0.4, 0.6);
+  let s = f32(((v % 8u) + 1u) / 2u) / 4.0;
+  var pp = project((1.0 - s) * (1.0 - s) * p0 + 2.0 * s * (1.0 - s) * p1 + s * s * p2);
+  pp.z -= 0.002; o.px = pp;
+  return o;
+}
+@fragment fn frag(t: TO) -> @location(0) vec4f { return vec4f(vec3f(1.0, 0.99, 0.97) * t.shade, 1.0); }</script>
+<script type="x-wgsl" id="WALLS">
+@vertex fn vert(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(select(-1.0, 3.0, v == 1u), select(-1.0, 3.0, v == 2u), z01(-WALL), 1.0);
+}
+@fragment fn frag(@builtin(position) px: vec4f) -> @location(0) vec4f {
+  let s = px.xy / U.dpr; let c = U.res * 0.5;
+  let w = (s - c) * (F + WALL) / F + c;
+  let l = lit(vec3f(w, -WALL), vec3f(0.0, 0.0, 1.0), px.xy);
+  let g = max(0.05 * l + (grain(px.xy) - 0.5) / 255.0, 0.0);
+  return vec4f(vec3f(g), max(0.5 * (1.0 - l), g));
+}</script>
+<script>
+{
+const wgsl = id => document.getElementById(id).textContent;
+const ROOT = document.documentElement;
+const canvas = document.querySelector('canvas');
+const cursorEl = document.getElementById('cur');
+const sc = document.getElementById('sc');
+const [bladeA, bladeB] = sc.querySelectorAll('use');
+const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const DT = 1 / 240, F = 1400, SL = 12, MAXT = 30000;
+const TIERS = [[12, 32, 2], [8, 16, 2], [6, 10, 1.5], [4, 6, 1]];
+
+/* ---------------- WGSL ---------------- */
+const COMMON = wgsl('COMMON');
+
+const SIM = COMMON + wgsl('SIM');
+
+const INTEGRATE = SIM + wgsl('INTEGRATE');
+
+const CONSTRAIN = SIM + wgsl('CONSTRAIN');
+
+const RCOMMON = COMMON + wgsl('RCOMMON');
+
+const LIGHT = wgsl('LIGHT');
+
+const CLOTH = RCOMMON + LIGHT + wgsl('CLOTH');
+
+const THREADS = RCOMMON + wgsl('THREADS');
+
+const WALLS = RCOMMON + LIGHT + wgsl('WALLS');
+
+/* ---------------- state ---------------- */
+let dev, ctx, fmt, P = {}, L = {};
+let W, Hh, H, cols, rows, NX, N, T, cw, ch;
+let info, links, tri, alive, bflag, edgeMap, cornerAB, cornerF, cornerU, thrAB, thrU, thrF, nThreads, cur;
+let B = {}, G = {}, msaaView, depthView, shadowView, dpr = 1, tier = 0;
+let pc = 0, oc = 0, rbBusy = false, ready = false;
+const dirtyL = new Set(), dirtyT = new Set(); let thrFrom = 0, everCut = false;
+
+const plain = () => { ROOT.dataset.mode = 'plain'; };
+const key = (i, j) => i < j ? i * N + j : j * N + i;
+const DIRS = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[-1,1],[1,-1],[2,0],[-2,0],[0,2],[0,-2]];
+
+async function boot() {
+  if (!navigator.gpu) return plain();
+  const ad = await navigator.gpu.requestAdapter();
+  if (!ad) return plain();
+  dev = await ad.requestDevice();
+  dev.addEventListener('uncapturederror', e => console.error(e.error.message));
+  dev.lost.then(() => { ready = false; plain(); });
+  ctx = canvas.getContext('webgpu');
+  fmt = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device: dev, format: fmt, alphaMode: 'premultiplied' });
+  dev.pushErrorScope('validation');
+  makePipelines();
+  const err = await dev.popErrorScope();
+  if (err) { console.error(err.message); return plain(); }
+  build();
+  ready = true; ROOT.dataset.mode = 'gpu';
+  requestAnimationFrame(frame);
+}
+
+function makePipelines() {
+  const C = GPUShaderStage.COMPUTE, V = GPUShaderStage.VERTEX, FR = GPUShaderStage.FRAGMENT;
+  const lay = (...e) => dev.createBindGroupLayout({ entries: e.map((x, i) => ({ binding: i, ...x })) });
+  const ro = v => ({ visibility: v, buffer: { type: 'read-only-storage' } });
+  const rw = { visibility: C, buffer: { type: 'storage' } };
+  L.sim = lay({ visibility: C, buffer: {} }, ro(C), ro(C));
+  L.int = lay(ro(C), ro(C), rw, rw);
+  L.con = lay(ro(C), rw);
+  L.r0 = lay({ visibility: V | FR, buffer: {} }, ro(V | FR), ro(V | FR), ro(V | FR), ro(V | FR));
+  L.r1 = lay({ visibility: FR, texture: { sampleType: 'depth' } }, { visibility: FR, sampler: { type: 'comparison' } }, { visibility: FR, sampler: { type: 'non-filtering' } });
+  const comp = (code, entry, l2) => dev.createComputePipeline({ layout: dev.createPipelineLayout({ bindGroupLayouts: [L.sim, l2] }), compute: { module: dev.createShaderModule({ code }), entryPoint: entry } });
+  P.integrate = comp(INTEGRATE, 'main', L.int);
+  const cm = CONSTRAIN;
+  for (const e of ['stretch', 'bend', 'relax', 'shade']) P[e] = comp(cm, e, L.con);
+  const depth = { depthWriteEnabled: true, depthCompare: 'less' };
+  const rend = (code, topo, a2c) => {
+    const m = dev.createShaderModule({ code });
+    return dev.createRenderPipeline({
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [L.r0, L.r1] }),
+      vertex: { module: m, entryPoint: 'vert' }, fragment: { module: m, entryPoint: 'frag', targets: [{ format: fmt }] },
+      primitive: { topology: topo, frontFace: 'cw', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', ...depth }, multisample: { count: 4, alphaToCoverageEnabled: a2c }
+    });
+  };
+  P.cloth = rend(CLOTH, 'triangle-list', true);
+  P.threads = rend(THREADS, 'line-list', false);
+  P.wall = rend(WALLS, 'triangle-list', false);
+  P.shadow = dev.createRenderPipeline({
+    layout: dev.createPipelineLayout({ bindGroupLayouts: [L.r0] }),
+    vertex: { module: dev.createShaderModule({ code: RCOMMON }), entryPoint: 'shadowV' },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth32float', ...depth }
+  });
+  P.cmp = dev.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' });
+  P.pt = dev.createSampler();
+}
+
+/* ---------------- sheet ---------------- */
+function build() {
+  W = innerWidth; Hh = innerHeight;
+  if (!(W > 0 && Hh > 0)) return;
+  H = Math.max(6, Math.sqrt(W * Hh / 40000));
+  cols = Math.max(2, Math.round(W / H)); rows = Math.max(2, Math.round(Hh / H));
+  cw = W / cols; ch = Hh / rows; NX = cols + 1; N = NX * (rows + 1); T = cols * rows * 2;
+  info = new Float32Array(N * 4); const pos = new Float32Array(N * 4);
+  links = new Int32Array(N * SL).fill(-1);
+  for (let y = 0; y <= rows; y++) for (let x = 0; x <= cols; x++) {
+    const i = y * NX + x;
+    info[4 * i] = pos[4 * i] = x * cw; info[4 * i + 1] = pos[4 * i + 1] = y * ch;
+    info[4 * i + 2] = (x && y && x < cols && y < rows) ? 1 : 0;
+    DIRS.forEach(([dx, dy], d) => {
+      const u = x + dx, w = y + dy;
+      if (u >= 0 && w >= 0 && u <= cols && w <= rows) links[i * SL + d] = (w * NX + u) | (d << 24);
+    });
+  }
+  cur = pos.slice();
+  tri = new Uint32Array(T * 3); alive = new Uint8Array(T).fill(1); bflag = new Uint8Array(T * 3);
+  edgeMap = new Map();
+  for (let y = 0, t = 0; y < rows; y++) for (let x = 0; x < cols; x++, t += 2) {
+    const a = y * NX + x, b = a + 1, c = a + NX, d = c + 1;
+    tri.set((x + y) & 1 ? [a, b, d, a, d, c] : [a, b, c, b, d, c], 3 * t);
+  }
+  for (let t = 0; t < T; t++) for (let e = 0; e < 3; e++) {
+    const k = key(tri[3 * t + (e + 1) % 3], tri[3 * t + (e + 2) % 3]);
+    const l = edgeMap.get(k); l ? l.push(t) : edgeMap.set(k, [t]);
+  }
+  cornerAB = new ArrayBuffer(T * 3 * 32); cornerF = new Float32Array(cornerAB); cornerU = new Uint32Array(cornerAB);
+  for (let t = 0; t < T; t++) writeCorner(t);
+  thrAB = new ArrayBuffer(MAXT * 32); thrU = new Uint32Array(thrAB); thrF = new Float32Array(thrAB); nThreads = 0; thrFrom = 0;
+  dirtyL.clear(); dirtyT.clear(); everCut = false; queue.length = 0; fling = null;
+
+  for (const b of Object.values(B)) b.destroy?.();
+  const S = GPUBufferUsage, mk = (size, u) => dev.createBuffer({ size: Math.max(16, size), usage: u });
+  const st = S.STORAGE | S.COPY_DST | S.COPY_SRC;
+  B = { u: mk(64, S.UNIFORM | S.COPY_DST), info: mk(N * 16, st), links: mk(N * SL * 4, st),
+        p0: mk(N * 16, st), p1: mk(N * 16, st), o0: mk(N * 16, st), o1: mk(N * 16, st),
+        at: mk(N * 16, st), face: mk(N * 16, st), corners: mk(cornerAB.byteLength, st), threads: mk(thrAB.byteLength, st),
+        rb: mk(N * 16, S.MAP_READ | S.COPY_DST) };
+  const qw = dev.queue;
+  qw.writeBuffer(B.info, 0, info); qw.writeBuffer(B.links, 0, links); qw.writeBuffer(B.corners, 0, cornerAB);
+  for (const k of ['p0', 'p1', 'o0', 'o1', 'at']) qw.writeBuffer(B[k], 0, pos);
+  pc = oc = 0; rbBusy = false;
+  const bg = (l, ...bs) => dev.createBindGroup({ layout: l, entries: bs.map((b, i) => ({ binding: i, resource: b.buffer ? b : { buffer: b } })) });
+  const Pb = [B.p0, B.p1], Ob = [B.o0, B.o1];
+  G.sim = bg(L.sim, B.u, B.info, B.links);
+  G.int = [0, 1].map(p => [0, 1].map(o => bg(L.int, Pb[p], Ob[o], Pb[1 - p], Ob[1 - o])));
+  G.con = [0, 1].map(p => bg(L.con, Pb[p], Pb[1 - p]));
+  G.relax = [0, 1].map(p => bg(L.con, Pb[p], B.at));
+  G.shade = bg(L.con, B.at, B.face);
+  G.r0 = bg(L.r0, B.u, B.corners, B.at, B.face, B.threads);
+  const smw = Math.ceil(W + 320), smh = Math.ceil(Hh + 320);
+  B.sm = dev.createTexture({ size: [smw, smh], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  B.smSize = [smw, smh];
+  shadowView = B.sm.createView();
+  G.r1 = dev.createBindGroup({ layout: L.r1, entries: [{ binding: 0, resource: shadowView }, { binding: 1, resource: P.cmp }, { binding: 2, resource: P.pt }] });
+  sizeTargets();
+}
+
+function sizeTargets() {
+  dpr = Math.min(devicePixelRatio || 1, TIERS[tier][2]);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(Hh * dpr);
+  B.msaa?.destroy(); B.depth?.destroy();
+  const tex = (format) => dev.createTexture({ size: [canvas.width, canvas.height], format, sampleCount: 4, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  B.msaa = tex(fmt); B.depth = tex('depth24plus');
+  msaaView = B.msaa.createView(); depthView = B.depth.createView();
+}
+
+function writeCorner(t) {
+  const v = [tri[3 * t], tri[3 * t + 1], tri[3 * t + 2]];
+  for (let k = 0; k < 3; k++) {
+    const o = (3 * t + k) * 8;
+    let near = 0;
+    for (let e = 0; e < 3; e++) {
+      const isB = bflag[3 * t + e];
+      cornerF[o + e] = isB ? (k === e ? altitude(v, e) : 0) : 1000;
+      if (isB && e !== k) near = 1;
+    }
+    cornerF[o + 3] = near;
+    cornerF[o + 4] = info[4 * v[k]]; cornerF[o + 5] = info[4 * v[k] + 1];
+    cornerU[o + 6] = v[k]; cornerU[o + 7] = alive[t];
+  }
+}
+function altitude(v, e) {
+  const a = v[(e + 1) % 3], b = v[(e + 2) % 3];
+  const len = Math.hypot(info[4 * a] - info[4 * b], info[4 * a + 1] - info[4 * b + 1]);
+  return cw * ch / len;
+}
+
+/* ---------------- cutting ---------------- */
+const scr = (i, o) => {
+  const k = F / (F - cur[4 * i + 2]);
+  o[0] = (cur[4 * i] - W / 2) * k + W / 2; o[1] = (cur[4 * i + 1] - Hh / 2) * k + Hh / 2;
+};
+const sA = [0, 0], sB = [0, 0];
+function crosses(ax, ay, bx, by, cx, cy, dx, dy) {
+  const d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+  const d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx), d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+}
+let cutCount = 0, bladeX = -999, bladeY = -999, energy = 0;
+function cutSegment(x0, y0, x1, y1) {
+  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, R = Math.hypot(x1 - x0, y1 - y0) / 2 + 3 * H, R2 = R * R;
+  const pairs = [];
+  for (let i = 0; i < N; i++) {
+    if (cur[4 * i + 1] > Hh * 3) continue;
+    scr(i, sA);
+    if ((sA[0] - mx) ** 2 + (sA[1] - my) ** 2 > R2) continue;
+    for (let d = 0; d < SL; d++) {
+      const e = links[i * SL + d];
+      if (e < 0) continue;
+      const j = e & 0xffffff;
+      scr(j, sB);
+      if (crosses(x0, y0, x1, y1, sA[0], sA[1], sB[0], sB[1])) {
+        links[i * SL + d] = -1; links[j * SL + (d ^ 1)] = -1;
+        dirtyL.add(i); dirtyL.add(j); pairs.push(i, j);
+      }
+    }
+  }
+  for (let p = 0; p < pairs.length; p += 2) {
+    const ts = edgeMap.get(key(pairs[p], pairs[p + 1]));
+    if (ts) for (const t of ts) if (alive[t]) kill(t);
+  }
+  if (pairs.length) { everCut = true; cutCount += pairs.length / 2; energy = 1; bladeX = x1; bladeY = y1; }
+}
+function kill(t) {
+  alive[t] = 0; dirtyT.add(t);
+  for (let e = 0; e < 3; e++) {
+    const a = tri[3 * t + (e + 1) % 3], b = tri[3 * t + (e + 2) % 3];
+    for (const o of edgeMap.get(key(a, b))) {
+      if (o === t || !alive[o]) continue;
+      let oe = 0; while (tri[3 * o + oe] === a || tri[3 * o + oe] === b) oe++;
+      if (!bflag[3 * o + oe]) { bflag[3 * o + oe] = 1; spawnThreads(o, oe, a, b); }
+      dirtyT.add(o);
+    }
+  }
+}
+function spawnThreads(t, e, a, b) {
+  const len = Math.hypot(info[4 * a] - info[4 * b], info[4 * a + 1] - info[4 * b + 1]);
+  for (let n = Math.floor(0.13 * len + Math.random()); n > 0 && nThreads < MAXT; n--, nThreads++) {
+    const o = nThreads * 8;
+    thrU[o] = t; thrU[o + 1] = e;
+    thrF[o + 4] = Math.random(); thrF[o + 5] = 1 + Math.random() ** 7 * 12; thrF[o + 6] = 0.86 + 0.12 * Math.random();
+  }
+}
+function flush() {
+  const qw = dev.queue;
+  for (const i of dirtyL) qw.writeBuffer(B.links, i * SL * 4, links, i * SL, SL);
+  dirtyL.clear();
+  for (const t of dirtyT) { writeCorner(t); qw.writeBuffer(B.corners, t * 96, cornerAB, t * 96, 96); }
+  dirtyT.clear();
+  if (nThreads > thrFrom) { qw.writeBuffer(B.threads, thrFrom * 32, thrAB, thrFrom * 32, (nThreads - thrFrom) * 32); thrFrom = nThreads; }
+}
+
+/* ---------------- sound ---------------- */
+let ac, noiseBuf, shearF, shearG, shearRate = 0, lastShear = 0;
+function audioInit() {
+  if (ac) return ac.resume().catch(() => {});
+  try {
+    ac = new AudioContext();
+    const sr = ac.sampleRate; noiseBuf = ac.createBuffer(1, sr * 4, sr);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0, imp = 0; i < d.length; i++) { if (Math.random() * sr < 220) imp = Math.random(); d[i] = (2 * Math.random() - 1) * (0.066 + imp); imp *= 0.985; }
+    const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+    shearF = ac.createBiquadFilter(); shearF.type = 'bandpass'; shearF.Q.value = 0.7;
+    const lp = ac.createBiquadFilter(); lp.frequency.value = 5500;
+    shearG = ac.createGain(); shearG.gain.value = 0;
+    src.connect(shearF).connect(lp).connect(shearG).connect(ac.destination); src.start();
+  } catch (e) { ac = null; }
+}
+function shear() {
+  if (!ac) return;
+  const t = ac.currentTime;
+  shearRate += (Math.min(1, 0.02 / (t - lastShear + 0.001)) - shearRate) * 0.2; lastShear = t;
+  shearF.frequency.setTargetAtTime(1500 + 1000 * shearRate, t, 0.05);
+  shearG.gain.cancelScheduledValues(t);
+  shearG.gain.setTargetAtTime(0.5 * (0.17 + 0.17 * shearRate), t, 0.02);
+  shearG.gain.setTargetAtTime(0, t + 0.18, 0.06);
+}
+function snipSound() {
+  if (!ac) return;
+  const t = ac.currentTime, r = 0.92 + 0.16 * Math.random();
+  const s = ac.createBufferSource(), bp = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = noiseBuf; bp.type = 'bandpass'; bp.frequency.value = 5200 * r; bp.Q.value = 1.4;
+  g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+  s.connect(bp).connect(g).connect(ac.destination); s.start(t, Math.random() * 3, 0.08);
+  for (const hz of [2900, 4350]) {
+    const o = ac.createOscillator(), og = ac.createGain();
+    o.frequency.value = hz * r;
+    og.gain.setValueAtTime(0.0001, t); og.gain.setValueAtTime(0.0225, t + 0.045); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+    o.connect(og).connect(ac.destination); o.start(t + 0.045); o.stop(t + 0.11);
+  }
+}
+
+/* ---------------- input ---------------- */
+let px = -100, py = -100, inside = false, dragging = false, moved = false, anchor = [0, 0], lastT = 0, lastMove = 0;
+let speed = 0, dirX = Math.SQRT1_2, dirY = -Math.SQRT1_2, ang = -Math.PI / 4, open = 13, snipT = -1, travel = 0;
+let idle = 0, hints = 0, fling = null;
+const queue = [];
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId); audioInit();
+  px = e.clientX; py = e.clientY; anchor = [px, py]; lastT = e.timeStamp;
+  dragging = inside = true; moved = false; fling = null; queue.length = 0; idle = 0;
+});
+canvas.addEventListener('pointermove', e => {
+  const evs = e.getCoalescedEvents?.() || [];
+  for (const r of evs.length ? evs : [e]) {
+    const dx = r.clientX - px, dy = r.clientY - py, d = Math.hypot(dx, dy);
+    if (d) {
+      speed += (d / Math.max(0.004, (r.timeStamp - lastT) / 1000) - speed) * 0.3;
+      const w = dragging ? Math.min(1, d / 16) : 0;
+      dirX += (dx / d - dirX) * w; dirY += (dy / d - dirY) * w;
+    }
+    px = r.clientX; py = r.clientY; lastT = r.timeStamp;
+    if (dragging) {
+      let ex, ey, dd;
+      while ((dd = Math.hypot(ex = px - anchor[0], ey = py - anchor[1])) >= H) {
+        const nx = anchor[0] + ex / dd * H, ny = anchor[1] + ey / dd * H;
+        queue.push([anchor[0], anchor[1], nx, ny]); anchor = [nx, ny]; moved = true;
+      }
+    }
+  }
+  inside = true; lastMove = performance.now(); idle = Math.min(idle, 0);
+});
+const release = e => {
+  if (!dragging) return;
+  dragging = false;
+  if (e.pointerType !== 'mouse') inside = false;
+  if (!moved) {
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    let x = px - ca * 34, y = py - sa * 34;
+    for (let s = 34; s > 0; s -= H) { const st = Math.min(H, s); queue.push([x, y, x + ca * st, y + sa * st]); x += ca * st; y += sa * st; }
+    snip(true);
+  } else if (speed > 520) fling = { a: Math.atan2(dirY, dirX), v: speed, left: Math.min(170, 0.09 * speed), owed: 0 };
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('pointerleave', () => { if (!dragging) inside = false; });
+function snip(sound) { snipT = 0; if (sound) snipSound(); }
+
+let resizeT = 0;
+addEventListener('keydown', e => { if (e.key === 'r' && !e.metaKey && !e.ctrlKey && ready) build(); });
+addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => ready && build(), 150); });
+
+function update(dt) {
+  if (performance.now() - lastMove > 80) speed *= Math.exp(-10 * dt);
+  let d = Math.atan2(dirY, dirX) - ang; d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
+  ang += d * (1 - Math.exp(-14 * dt));
+  if (queue.length) {
+    for (const s of queue) cutSegment(...s);
+    travel += queue.length * H; queue.length = 0; shear();
+    if (dragging && travel >= 34) { travel = 0; snip(true); }
+  }
+  if (fling) {
+    const step = Math.min(fling.left, fling.v * dt);
+    fling.left -= step; fling.owed += step; fling.v *= Math.exp(-9 * dt);
+    while (fling.owed >= H) {
+      fling.owed -= H;
+      const snap = Math.round(fling.a / (Math.PI / 2)) * (Math.PI / 2);
+      fling.a += (snap - fling.a) * 0.3;
+      const nx = anchor[0] + Math.cos(fling.a) * H, ny = anchor[1] + Math.sin(fling.a) * H;
+      cutSegment(anchor[0], anchor[1], nx, ny); anchor = [nx, ny]; shear();
+    }
+    if (fling.left <= 0 || fling.v < 60) fling = null;
+  }
+  const target = dragging && speed > 520 ? 4.55 : 13;
+  if (snipT >= 0) {
+    snipT += dt; const c = 0.085 - 0.035 * Math.min(1, speed / 520);
+    if (snipT < c) open = 13 * (1 - snipT / c) ** 2;
+    else if (snipT < c + 0.09) { const k = (snipT - c) / 0.09; open = 13 * k * (2 - k); }
+    else snipT = -1;
+  } else open += (target - open) * (1 - Math.exp(-22 * dt));
+  if (inside && !dragging && !everCut) { idle += dt; if (idle > 2.5) { idle = -6; hints = 2; } }
+  if (hints > 0 && snipT < 0) { hints--; snip(false); }
+  energy *= Math.exp(-5 * dt);
+  curEl(inside);
+}
+let shown = null;
+function curEl(v) {
+  if (v !== shown) { cursorEl.style.visibility = v ? 'visible' : 'hidden'; shown = v; }
+  if (!v) return;
+  sc.setAttribute('transform', 'translate(' + px + ' ' + py + ') rotate(' + ang * 180 / Math.PI + ') scale(0.55) translate(-44 0)');
+  bladeA.setAttribute('transform', 'rotate(' + -open + ')');
+  bladeB.setAttribute('transform', 'scale(1 -1) rotate(' + -open + ')');
+}
+
+/* ---------------- frame ---------------- */
+let last = performance.now(), acc = 0, time = 0, frames = 0, slow = 0;
+const uni = new Float32Array(16), uniU = new Uint32Array(uni.buffer);
+function frame(now) {
+  if (!ready) return;
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - last) / 1000, 1 / 30); last = now; acc += dt;
+  const steps = Math.floor(acc / DT); acc -= steps * DT; time += steps * DT;
+  if (!(W > 0)) return;
+  if (frames >= 60) { if (slow > 30 && tier < TIERS.length - 1) { tier++; sizeTargets(); } frames = slow = 0; }
+  update(dt);
+  flush();
+  uni.set([W, Hh, B.smSize[0], B.smSize[1], dpr, time, H, 0, bladeX, bladeY, 44, 0.05 * energy, TIERS[tier][0], TIERS[tier][1], REDUCE ? 0 : 16, REDUCE ? 0 : 16 / 300]);
+  uniU[7] = N;
+  dev.queue.writeBuffer(B.u, 0, uni);
+
+  const enc = dev.createCommandEncoder();
+  const cp = enc.beginComputePass(), wg = Math.ceil(N / 64);
+  cp.setBindGroup(0, G.sim);
+  const run = (p, g) => { cp.setPipeline(p); cp.setBindGroup(1, g); cp.dispatchWorkgroups(wg); };
+  for (let s = 0; s < steps; s++) {
+    run(P.integrate, G.int[pc][oc]); pc ^= 1; oc ^= 1;
+    run(P.bend, G.con[pc]); pc ^= 1;
+    for (let k = 0; k < 15; k++) { run(P.stretch, G.con[pc]); pc ^= 1; }
+  }
+  run(P.relax, G.relax[pc]); run(P.shade, G.shade);
+  cp.end();
+
+  const sp = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+  sp.setPipeline(P.shadow); sp.setBindGroup(0, G.r0); sp.draw(T * 3); sp.end();
+
+  const rp = enc.beginRenderPass({
+    colorAttachments: [{ view: msaaView, resolveTarget: ctx.getCurrentTexture().createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'discard' }],
+    depthStencilAttachment: { view: depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' }
+  });
+  rp.setBindGroup(0, G.r0); rp.setBindGroup(1, G.r1);
+  rp.setPipeline(P.cloth); rp.draw(T * 3);
+  if (nThreads) { rp.setPipeline(P.threads); rp.draw(nThreads * 8); }
+  rp.setPipeline(P.wall); rp.draw(3);
+  rp.end();
+
+  const rb = !rbBusy && B.rb, size = N * 16, Nnow = N, curNow = cur;
+  if (rb) enc.copyBufferToBuffer(pc ? B.p1 : B.p0, 0, rb, 0, size);
+  dev.queue.submit([enc.finish()]);
+  if (rb) {
+    rbBusy = true;
+    rb.mapAsync(GPUMapMode.READ, 0, size).then(() => {
+      if (Nnow === N && curNow === cur) cur.set(new Float32Array(rb.getMappedRange(0, size)));
+      rb.unmap(); rbBusy = false;
+    }, () => { rbBusy = false; });
+  }
+  const t0 = performance.now();
+  dev.queue.onSubmittedWorkDone().then(() => { frames++; if (performance.now() - t0 > 22) slow++; }, () => {});
+}
+
+boot().catch(e => { console.error(e); plain(); });
+}
+</script>
+</body>
+</html>
