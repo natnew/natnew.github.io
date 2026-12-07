@@ -14,13 +14,15 @@
    LAYOUT: one line, dead centre; nothing else. */
 html,body{margin:0;height:100%;overflow:hidden}
 body{font:16px/24px "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-main{display:flex;min-height:100dvh;align-items:center;justify-content:center;background:#fff;color:#fff;letter-spacing:normal;font-weight:400;position:relative;z-index:2;pointer-events:none}
-html[data-mode=loading] main{color:#000}
-html[data-mode=loading] main a{color:#000}
-main a{color:inherit;pointer-events:auto}
-html[data-mode=gpu] main{background:transparent;color:#fff}
+main{display:flex;min-height:100dvh;align-items:center;justify-content:center;background:#fff;color:#fff;letter-spacing:normal;font-weight:400}
+html[data-mode=gpu] main{background:#000;color:#fff}
 html[data-mode=plain] main{background:#fff;color:#000}
-canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none;touch-action:none;display:block;z-index:1}
+main p{margin:0;text-align:center}
+/* The visible label stays under the cloth; the transparent anchor sits above the canvas so it can be clicked. */
+.link{position:relative}
+.link span{text-decoration:underline}
+.link a{position:absolute;inset:0;z-index:1;color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none;touch-action:none;display:block}
 html[data-mode=plain] canvas,html[data-mode=plain] #cur{display:none}
 #cur{position:fixed;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;visibility:hidden;filter:drop-shadow(2px 3px 2px rgb(0 0 0/.3))}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -28,11 +30,11 @@ html[data-mode=plain] canvas,html[data-mode=plain] #cur{display:none}
 </head>
 <body>
 <main translate="no">
-  <span>Natasha Newbold<br>AI + Architecture<br>
-    <a href="https://github.com/natnew" target="_blank" rel="noopener noreferrer">GitHub</a><br>
-    <a href="https://medium.com/@natashanewbold" target="_blank" rel="noopener noreferrer">Portfolio</a><br>
-    <a href="https://www.linkedin.com/in/natasha-newbold-in-ai/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
-  </span>
+  <p>Natasha Newbold<br>AI + Architecture<br>
+    <span class="link"><span aria-hidden="true">GitHub</span><a href="https://github.com/natnew" target="_blank" rel="noopener noreferrer">GitHub</a></span><br>
+    <span class="link"><span aria-hidden="true">Portfolio</span><a href="https://medium.com/@natashanewbold" target="_blank" rel="noopener noreferrer">Portfolio</a></span><br>
+    <span class="link"><span aria-hidden="true">LinkedIn</span><a href="https://www.linkedin.com/in/natasha-newbold-in-ai/" target="_blank" rel="noopener noreferrer">LinkedIn</a></span>
+  </p>
 </main>
 <canvas aria-label="The page is a sheet of white fabric. Drag across it to cut, click to snip. Press R for a fresh sheet."></canvas>
 <svg id="cur" aria-hidden="true">
