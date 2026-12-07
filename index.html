@@ -14,12 +14,13 @@
    LAYOUT: one line, dead centre; nothing else. */
 html,body{margin:0;height:100%;overflow:hidden}
 body{font:16px/24px "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-main{display:flex;min-height:100dvh;align-items:center;justify-content:center;background:#fff;color:#fff;letter-spacing:normal;font-weight:400}
+main{display:flex;min-height:100dvh;align-items:center;justify-content:center;background:#fff;color:#fff;letter-spacing:normal;font-weight:400;position:relative;z-index:2;pointer-events:none}
 html[data-mode=loading] main{color:#000}
 html[data-mode=loading] main a{color:#000}
-html[data-mode=gpu] main{background:#000;color:#fff}
+main a{color:inherit;pointer-events:auto}
+html[data-mode=gpu] main{background:transparent;color:#fff}
 html[data-mode=plain] main{background:#fff;color:#000}
-canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none;touch-action:none;display:block}
+canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none;touch-action:none;display:block;z-index:1}
 html[data-mode=plain] canvas,html[data-mode=plain] #cur{display:none}
 #cur{position:fixed;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;visibility:hidden;filter:drop-shadow(2px 3px 2px rgb(0 0 0/.3))}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
