@@ -6,6 +6,9 @@
 <title>Natasha Newbold</title>
 <meta name="description" content="Natasha Newbold. A sheet of white fabric: drag to cut, click to snip.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3E@media (prefers-color-scheme: dark){circle{fill:%23fff}}%3C/style%3E%3Ccircle cx='16' cy='16' r='10'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap">
 <style>
 /* VOICE: quiet, tactile, one gesture.
    IDEA: a name hidden behind a taut sheet of linen, cut open with scissors.
@@ -21,6 +24,12 @@ main p{margin:0;text-align:center}
 /* The visible label stays under the cloth; the transparent anchor sits above the canvas so it can be clicked. */
 .link{position:relative}
 .link span{text-decoration:underline}
+/* Type: a high-contrast serif throughout. Large name, widely spaced italic tagline, links with thin underlines. */
+main p{font-family:"Cormorant Garamond","Cormorant",Garamond,"Times New Roman",serif;font-size:24px;line-height:24px}
+.link{line-height:37px}
+main .name{font-size:49px;line-height:52px;font-weight:500;letter-spacing:-.005em}
+main .tag{display:inline-block;margin-bottom:21px;font-size:19px;line-height:24px;font-style:italic;letter-spacing:.42em;margin-right:-.42em}
+.link span{text-decoration-thickness:1px;text-underline-offset:.22em}
 .link a{position:absolute;inset:0;z-index:1;color:transparent}
 canvas{position:fixed;inset:0;width:100%;height:100%;cursor:none;touch-action:none;display:block}
 html[data-mode=plain] canvas,html[data-mode=plain] #cur{display:none}
@@ -30,7 +39,7 @@ html[data-mode=plain] canvas,html[data-mode=plain] #cur{display:none}
 </head>
 <body>
 <main translate="no">
-  <p>Natasha Newbold<br>AI + Architecture<br>
+  <p><span class="name">Natasha Newbold</span><br><span class="tag">AI + Architecture</span><br>
     <span class="link"><span aria-hidden="true">GitHub</span><a href="https://github.com/natnew" target="_blank" rel="noopener noreferrer">GitHub</a></span><br>
     <span class="link"><span aria-hidden="true">Portfolio</span><a href="https://medium.com/@natashanewbold" target="_blank" rel="noopener noreferrer">Portfolio</a></span><br>
     <span class="link"><span aria-hidden="true">LinkedIn</span><a href="https://www.linkedin.com/in/natasha-newbold-in-ai/" target="_blank" rel="noopener noreferrer">LinkedIn</a></span>
